@@ -329,6 +329,50 @@ defmodule A2A.ClientTest do
     end
   end
 
+  describe "resubscribe_task/3" do
+    @tag timeout: 10_000
+    test "streams the task snapshot followed by live events" do
+      task_snapshot = %{
+        "kind" => "task",
+        "id" => "tsk-123",
+        "contextId" => "ctx-1",
+        "status" => %{"state" => "working"},
+        "artifacts" => [
+          %{
+            "artifactId" => "trace.thinking-1",
+            "name" => "trace.thinking",
+            "parts" => [%{"kind" => "data", "data" => %{"text" => "hmm"}}]
+          }
+        ]
+      }
+
+      live_event = %{
+        "kind" => "status-update",
+        "taskId" => "tsk-123",
+        "status" => %{"state" => "completed"},
+        "final" => true
+      }
+
+      sse_plug = {__MODULE__.SSEPlug, events: [task_snapshot, live_event]}
+      {:ok, server} = Bandit.start_link(plug: sse_plug, port: 0, ip: :loopback)
+      {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+
+      client = Client.new("http://127.0.0.1:#{port}")
+      assert {:ok, stream} = Client.resubscribe_task(client, "tsk-123")
+
+      decoded = Enum.to_list(stream)
+      assert length(decoded) == 2
+
+      assert %A2A.Task{id: "tsk-123", artifacts: [%A2A.Artifact{name: "trace.thinking"}]} =
+               Enum.at(decoded, 0)
+
+      assert %A2A.Event.StatusUpdate{status: %{state: :completed}, final: true} =
+               Enum.at(decoded, 1)
+
+      GenServer.stop(server)
+    end
+  end
+
   defmodule SSEPlug do
     @moduledoc false
     @behaviour Plug

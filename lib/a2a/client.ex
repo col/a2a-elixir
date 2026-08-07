@@ -211,6 +211,54 @@ if Code.ensure_loaded?(Req) do
     end
 
     @doc """
+    Reconnects to an ongoing task's event stream via `tasks/resubscribe`.
+
+    The server yields the stored `A2A.Task` snapshot first — carrying every
+    artifact accumulated so far — and then, if the task is not already in a
+    terminal state, the live events that follow. Requires the agent to advertise
+    `capabilities.streaming`.
+
+    Events published between the server's task load and its subscription to the
+    live bus are not replayed; this is loss at the seam, never duplication.
+
+    ## Options
+
+    - `:headers` — additional HTTP headers
+    - `:timeout` — idle timeout in ms (Req's `:receive_timeout`; on an SSE body
+      this is the maximum gap BETWEEN events, not the total duration)
+
+    ## Examples
+
+        {:ok, stream} = A2A.Client.resubscribe_task(client, "tsk-abc123")
+        [%A2A.Task{} = snapshot | live] = Enum.to_list(stream)
+    """
+    @spec resubscribe_task(target(), String.t(), keyword()) ::
+            {:ok, Enumerable.t()} | {:error, term()}
+    def resubscribe_task(target, task_id, opts \\ []) do
+      client = ensure_client(target)
+      req_opts = take_req_opts(opts)
+      body = jsonrpc_request("tasks/resubscribe", %{"id" => task_id})
+
+      json_body = Jason.encode!(body)
+      req = merge_req_opts(client.req, req_opts)
+
+      case Req.post(req,
+             body: json_body,
+             headers: [{"accept", "text/event-stream"}],
+             into: :self
+           ) do
+        {:ok, %Req.Response{status: 200, body: async}} ->
+          {:ok, build_sse_stream(async)}
+
+        {:ok, %Req.Response{status: status}} ->
+          {:error, {:unexpected_status, status}}
+
+        {:error, _} = error ->
+          error
+      end
+    end
+
+    @doc """
     Retrieves a task by ID via `tasks/get`.
 
     ## Options
